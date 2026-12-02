@@ -35,7 +35,7 @@
   document.addEventListener('submit',e=>{if(e.target.id==='masterForm'){e.preventDefault();saveMasterForm(e.target);}});
   document.addEventListener('input',e=>{if(e.target.id==='searchInput'){state.query=e.target.value.toLowerCase().trim();renderRecords(state.rows[state.page]||[]);}});
   $('#menuToggle').addEventListener('click',()=>$('.sidebar').classList.toggle('open'));
-  $('#logoutButton').addEventListener('click',()=>{sessionStorage.removeItem('erp_token');state.token='';location.reload()});
+  $('#logoutButton').addEventListener('click',async()=>{const token=state.token;$('#logoutButton').disabled=true;try{if(token)await api('logout');}catch(_){}finally{sessionStorage.removeItem('erp_token');state.token='';if(window.google?.accounts?.id)google.accounts.id.disableAutoSelect();location.reload();}});
   window.addEventListener('hashchange',()=>navigate(location.hash.slice(2)));
   document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&state.token)delete state.rows[state.page];});
   if(state.token)showApp();else{initGoogle();setTimeout(initGoogle,1200)}
