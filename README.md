@@ -29,4 +29,6 @@ Migrasi dilakukan bertahap. Baca [audit dan rencana migrasi](docs/LEGACY_MIGRATI
 
 File ZIP ERP lama dan workbook sumber berisi data operasional; jangan commit atau unggah ke repo publik.
 
+Kode bridge read-only untuk project GAS staging tersendiri disimpan sebagai referensi non-deploy di `reference/backend/ERP_API_Bridge_Staging.gs.txt`. Jangan salin file tersebut ke project backend utama karena keduanya memiliki handler `doGet`/`doPost` yang sama. Source server Vercel yang menandatangani request perlu diaudit sebelum bridge diaktifkan.
+
 Jangan masukkan token, password, atau credential ke source frontend atau repositori.

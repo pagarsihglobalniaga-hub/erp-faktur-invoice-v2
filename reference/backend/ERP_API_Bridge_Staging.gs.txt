@@ -1,0 +1,258 @@
+/**
+ * ERP FAKTUR INVOICE — API BRIDGE V1.0 (READ ONLY)
+ * Lokasi: project GAS BARU "ERP API Bridge - Staging".
+ * DILARANG memasukkan file ini ke project ERP GAS produksi.
+ *
+ * Rute: Vercel (server) --POST + HMAC--> doPost(e) --READ ONLY--> Google Sheets.
+ * Request: {v:1, payload:"<JSON string>", signature:"<HMAC SHA256 base64url>"}
+ * payload: {v:1, ts:<milliseconds>,nonce:<base64url>,action:"listProducts"|"listCustomers",
+ *           page:<integer>,limit:<integer>,query:<string>,email:<Google email>,role:"owner"|"admin"}
+ *
+ * Script Properties (isi via Project Settings, JANGAN tulis kunci di source):
+ * ERP_API_ENABLED       = false (aktifkan 'true' HANYA setelah pengetesan)
+ * ERP_SPREADSHEET_ID    = ID Google Sheets ERP PRODUKSI yang sudah dikonfirmasi
+ * ERP_API_HMAC_SECRET   = acak 32+ karakter, HARUS sama dengan ERP_GAS_HMAC_SECRET di Vercel
+ *
+ * HANYA fitur baca. TIDAK ADA appendRow / setValues / delete / mutasi Sheets.
+ */
+
+var ERPB_VERSION_ = 1;
+var ERPB_MAX_BODY_ = 4096;
+var ERPB_MAX_PAYLOAD_ = 2048;
+var ERPB_MAX_ROWS_ = 20000;
+
+/** Handler publik satu-satunya untuk komunikasi server Vercel. */
+function doPost(e) {
+  var result;
+  try {
+    result = erpBHandle_(e);
+  } catch (err) {
+    // Jangan log isi request, alamat email, token, atau detail spreadsheet.
+    console.error('ERP_BRIDGE_REQUEST_REJECTED');
+    result = {ok: false, code: 'REQUEST_REJECTED'};
+  }
+  return ContentService.createTextOutput(JSON.stringify(result))
+    .setMimeType(ContentService.MimeType.JSON);
+}
+
+/** Kunjungan browser langsung tidak boleh membaca data. */
+function doGet(e) {
+  return ContentService.createTextOutput(JSON.stringify({ok:false,code:'POST_ONLY'}))
+    .setMimeType(ContentService.MimeType.JSON);
+}
+
+function erpBHandle_(e) {
+  var properties = PropertiesService.getScriptProperties();
+  if (properties.getProperty('ERP_API_ENABLED') !== 'true') {
+    return {ok: false, code: 'API_DISABLED'};
+  }
+
+  var secret = properties.getProperty('ERP_API_HMAC_SECRET') || '';
+  var spreadsheetId = properties.getProperty('ERP_SPREADSHEET_ID') || '';
+  if (secret.length < 32 || !/^[A-Za-z0-9_-]{25,100}$/.test(spreadsheetId)) {
+    throw new Error('SERVER_CONFIG_INVALID');
+  }
+
+  if (!e || !e.postData || typeof e.postData.contents !== 'string' ||
+      e.postData.contents.length > ERPB_MAX_BODY_) {
+    throw new Error('BAD_REQUEST_BODY');
+  }
+
+  var envelope = JSON.parse(e.postData.contents);
+  if (!envelope || envelope.v !== ERPB_VERSION_ ||
+      typeof envelope.payload !== 'string' ||
+      !envelope.payload || envelope.payload.length > ERPB_MAX_PAYLOAD_ ||
+      typeof envelope.signature !== 'string' ||
+      !/^[A-Za-z0-9_-]{43}$/.test(envelope.signature)) {
+    throw new Error('INVALID_ENVELOPE');
+  }
+
+  // Perhitungan HMAC harus atas string payload PERSIS yang dikirim Vercel.
+  var hmac = Utilities.computeHmacSha256Signature(
+    envelope.payload, secret, Utilities.Charset.UTF_8
+  );
+  var expectedSignature = Utilities.base64EncodeWebSafe(hmac).replace(/=+$/, '');
+  if (!erpBConstantTimeEqual_(expectedSignature, envelope.signature)) {
+    throw new Error('INVALID_SIGNATURE');
+  }
+
+  var request = JSON.parse(envelope.payload);
+  erpBValidateRequest_(request);
+
+  // Cegah pengulangan nonce paralel. Cache hanya menyimpan nonce, bukan data pelanggan.
+  erpBConsumeNonce_(request.nonce);
+
+  // Gunakan ID spreadsheet eksplisit, bukan getActiveSpreadsheet() (project terpisah).
+  var spreadsheet = SpreadsheetApp.openById(spreadsheetId);
+  erpBRequireAllowedAccount_(spreadsheet, request.email);
+
+  if (request.action === 'listProducts') {
+    return erpBReadProducts_(spreadsheet, request);
+  }
+  if (request.action === 'listCustomers') {
+    return erpBReadCustomers_(spreadsheet, request);
+  }
+  throw new Error('UNSUPPORTED_ACTION');
+}
+
+function erpBValidateRequest_(r) {
+  if (!r || typeof r !== 'object' || Array.isArray(r) || r.v !== ERPB_VERSION_ ||
+      !Number.isFinite(r.ts) || !Number.isInteger(r.ts) ||
+      Math.abs(Date.now() - r.ts) > 60000 ||
+      typeof r.nonce !== 'string' || !/^[A-Za-z0-9_-]{24,80}$/.test(r.nonce) ||
+      (r.action !== 'listProducts' && r.action !== 'listCustomers') ||
+      !Number.isInteger(r.page) || r.page < 1 || r.page > 10000 ||
+      !Number.isInteger(r.limit) || r.limit < 1 || r.limit > 50 ||
+      typeof r.query !== 'string' || r.query.length > 80 ||
+      typeof r.email !== 'string' || r.email.length > 254 ||
+      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(r.email) ||
+      !['owner', 'admin'].includes(r.role)) {
+    throw new Error('BAD_PARAMETERS');
+  }
+}
+
+function erpBConstantTimeEqual_(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string') return false;
+  var mismatch = a.length ^ b.length;
+  for (var i = 0; i < Math.max(a.length, b.length); i++) {
+    mismatch |= (a.charCodeAt(i) || 0) ^ (b.charCodeAt(i) || 0);
+  }
+  return mismatch === 0;
+}
+
+function erpBConsumeNonce_(nonce) {
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(7000)) throw new Error('NONCE_LOCK_UNAVAILABLE');
+  try {
+    var cache = CacheService.getScriptCache();
+    if (!cache) throw new Error('NONCE_CACHE_UNAVAILABLE');
+    var key = 'ERP_BRIDGE_V1_NONCE_' + nonce;
+    if (cache.get(key) !== null) throw new Error('REPLAY_DETECTED');
+    cache.put(key, '1', 180);
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function erpBRequireAllowedAccount_(ss, email) {
+  var sh = ss.getSheetByName('CONFIG');
+  if (!sh || sh.getLastColumn() < 30) throw new Error('CONFIG_MISSING');
+  erpBCheckHeader_(sh, {29:'Email_Login', 30:'Status_Login'});
+  var count = sh.getLastRow() - 1;
+  if (count < 1 || count > ERPB_MAX_ROWS_) throw new Error('CONFIG_ROW_COUNT_INVALID');
+  var users = sh.getRange(2, 29, count, 2).getDisplayValues();
+  var wanted = email.trim().toLowerCase();
+  var matches = users.filter(function(row) {
+    return String(row[0] || '').trim().toLowerCase() === wanted;
+  });
+  if (matches.length !== 1 || String(matches[0][1] || '').trim().toUpperCase() !== 'AKTIF') {
+    throw new Error('ACCOUNT_NOT_ALLOWED');
+  }
+}
+
+function erpBCheckHeader_(sheet, expected) {
+  var columns = Object.keys(expected).map(Number);
+  var maxCol = Math.max.apply(null, columns);
+  if (sheet.getLastColumn() < maxCol) throw new Error('SCHEMA_TOO_NARROW');
+  var actual = sheet.getRange(1, 1, 1, maxCol).getDisplayValues()[0];
+  columns.forEach(function(col) {
+    var value = String(actual[col - 1] || '').trim().toLowerCase();
+    if (value !== expected[col].toLowerCase()) throw new Error('SCHEMA_MISMATCH');
+  });
+}
+
+function erpBReadProducts_(ss, request) {
+  var sheet = ss.getSheetByName('Master_Produk');
+  if (!sheet) throw new Error('PRODUCT_SHEET_MISSING');
+  erpBCheckHeader_(sheet, {1:'ID_Produk',2:'Kode_Produk',4:'Nama_Produk',5:'Kategori',19:'Status'});
+  var count = sheet.getLastRow() - 1;
+  if (count < 0 || count > ERPB_MAX_ROWS_) throw new Error('ROW_COUNT_INVALID');
+  if (count === 0) return erpBPage_([],request);
+
+  // Hanya kolom daftar, bukan seluruh kolom produk.
+  var identifiers = sheet.getRange(2, 1, count, 2).getDisplayValues();
+  var names = sheet.getRange(2, 4, count, 2).getDisplayValues();
+  var statuses = sheet.getRange(2, 19, count, 1).getDisplayValues();
+  var records = [];
+  for (var i = 0; i < count; i++) {
+    if (!identifiers[i][0] || !names[i][0]) continue;
+    records.push({
+      id: String(identifiers[i][0] || ''),
+      code: String(identifiers[i][1] || ''),
+      name: String(names[i][0] || ''),
+      category: String(names[i][1] || ''),
+      status: String(statuses[i][0] || '')
+    });
+  }
+  return erpBPage_(records,request);
+}
+
+function erpBReadCustomers_(ss, request) {
+  var sheet = ss.getSheetByName('Master_Pelanggan');
+  if (!sheet) throw new Error('CUSTOMER_SHEET_MISSING');
+  erpBCheckHeader_(sheet, {1:'ID_Pelanggan',2:'Nama_Outlet',3:'Nama_PIC',4:'No_Telp_WA',14:'Status'});
+  var count = sheet.getLastRow() - 1;
+  if (count < 0 || count > ERPB_MAX_ROWS_) throw new Error('ROW_COUNT_INVALID');
+  if (count === 0) return erpBPage_([],request);
+
+  // Jangan membaca NIK (E), NPWP (F), foto identitas (G), alamat, atau foto lokasi.
+  var publicColumns = sheet.getRange(2, 1, count, 4).getDisplayValues();
+  var statuses = sheet.getRange(2, 14, count, 1).getDisplayValues();
+  var records = [];
+  for (var i = 0; i < count; i++) {
+    if (!publicColumns[i][0] || !publicColumns[i][1]) continue;
+    records.push({
+      id: String(publicColumns[i][0] || ''),
+      name: String(publicColumns[i][1] || ''),
+      pic: String(publicColumns[i][2] || ''),
+      phone: String(publicColumns[i][3] || '').replace(/^'/, ''),
+      status: String(statuses[i][0] || '')
+    });
+  }
+  return erpBPage_(records,request);
+}
+
+function erpBPage_(records, request) {
+  var q = request.query.trim().toLocaleLowerCase('id');
+  var matches = q ? records.filter(function(row) {
+    return Object.keys(row).some(function(field) {
+      return String(row[field] || '').toLocaleLowerCase('id').indexOf(q) !== -1;
+    });
+  }) : records;
+  var start = (request.page - 1) * request.limit;
+  return {ok:true,page:request.page,limit:request.limit,total:matches.length,
+    items:matches.slice(start,start+request.limit)};
+}
+
+/**
+ * Jalankan MANUAL dari editor GAS untuk memeriksa konfigurasi, TANPA menampilkan data.
+ * Script Properties harus diisi dahulu, ERP_API_ENABLED tetap 'false'.
+ * Tidak menyimpan/mengubah apa pun di spreadsheet.
+ */
+function erpBridgeSelfTest() {
+  var p=PropertiesService.getScriptProperties();
+  var spreadsheetId=p.getProperty('ERP_SPREADSHEET_ID') || '';
+  var secret=p.getProperty('ERP_API_HMAC_SECRET') || '';
+  var checks={
+    spreadsheetIdConfigured:/^[A-Za-z0-9_-]{25,100}$/.test(spreadsheetId),
+    hmacSecretValid:secret.length >= 32,
+    apiCurrentlyDisabled:p.getProperty('ERP_API_ENABLED') !== 'true',
+    productHeadersValid:false,
+    customerHeadersValid:false,
+    loginConfigHeadersValid:false
+  };
+  if (checks.spreadsheetIdConfigured) {
+    var ss=SpreadsheetApp.openById(spreadsheetId);
+    try { erpBCheckHeader_(ss.getSheetByName('Master_Produk'),
+      {1:'ID_Produk',2:'Kode_Produk',4:'Nama_Produk',5:'Kategori',19:'Status'});
+      checks.productHeadersValid=true; } catch (error) {}
+    try { erpBCheckHeader_(ss.getSheetByName('Master_Pelanggan'),
+      {1:'ID_Pelanggan',2:'Nama_Outlet',3:'Nama_PIC',4:'No_Telp_WA',14:'Status'});
+      checks.customerHeadersValid=true; } catch (error) {}
+    try { erpBCheckHeader_(ss.getSheetByName('CONFIG'),
+      {29:'Email_Login',30:'Status_Login'});
+      checks.loginConfigHeadersValid=true; } catch (error) {}
+  }
+  console.log('ERP_BRIDGE_SELF_TEST: '+JSON.stringify(checks));
+  return checks;
+}

@@ -10,7 +10,7 @@ Tanggal audit: 2 Desember 2026
 - Workbook `Master Data Faktur Invoice v.1` memiliki 14 sheet, termasuk master, faktur, invoice, pembayaran, mutasi stok, klaim, HPP, dan closing.
 - Workbook memuat 14.105 baris detail closing; 1.264 baris detail faktur pembelian; 509 baris mutasi stok; 227 produk; 4 pelanggan; 7 baris invoice; 7 pembayaran; dan 14 klaim. Hitungan ini berdasarkan sel kunci yang terisi, bukan jumlah baris yang diformat.
 - Beberapa tab HPP, Master SKU, dan DB Blibli memakai hasil formula atau data yang ditarik dari spreadsheet lain. Referensi formula tidak dapat diasumsikan tetap hidup setelah file dipindahkan.
-- Screenshot memperlihatkan proyek GAS `ERP API Bridge - Staging` yang terpisah. Source proyek itu belum ada di ZIP atau repo, jadi kode bridge tersebut belum dapat diaudit baris demi baris.
+- Source `ERP API Bridge - Staging` diterima sebagai file teks terpisah dan dicatat di `reference/backend/ERP_API_Bridge_Staging.gs.txt` agar tidak ikut ter-deploy sebagai file `.gs` saat backend utama disalin. Proyek GAS bridge ini terpisah dari backend GAS API utama.
 
 ## Temuan utama
 
@@ -45,6 +45,16 @@ Tanggal audit: 2 Desember 2026
 | `DB_CLOSING`, `DB_CLOSING_DETAIL` | Closing saldo bersih + rincian | Perlu rekonsiliasi status DRAFT/FINAL, duplikasi periode, komponen kas, utang, piutang, dan rincian 14 ribu baris |
 | `Master_SKU`, `DB_BLIBLI` | Arsip/integrasi kanal terpisah | Campuran data Engine Seller Blibli; tidak otomatis masuk ke master ERP inti |
 
+### Audit ERP API Bridge - Staging
+
+- Bridge hanya menerima `POST`; `GET` ditolak. API berstatus nonaktif kecuali `ERP_API_ENABLED=true` pada Script Properties.
+- Request memerlukan HMAC SHA-256, timestamp maksimal selisih 60 detik, nonce, batas ukuran payload, pagination maksimum 50 baris, serta pembatasan spreadsheet ID. Nonce disimpan sementara di CacheService.
+- Bridge memeriksa email terhadap kolom `Email_Login`/`Status_Login` di `CONFIG`, dan hanya membaca produk atau pelanggan. Daftar pelanggan tidak mengirim NIK, NPWP, alamat, atau foto.
+- Field `role` hanya divalidasi sebagai `owner`/`admin`; belum dipakai untuk otorisasi berbeda. Saat ini dua role sama-sama hanya dapat membaca. Jangan menambah aksi tulis tanpa otorisasi backend yang memverifikasi peran secara mandiri.
+- Risiko yang belum tertutup: source Vercel yang membuat HMAC tidak dilampirkan, jadi belum dapat dipastikan bahwa autentikasi Google diverifikasi di server dan secret tidak pernah dikirim ke browser. Karena itu bridge belum boleh diaktifkan untuk data produksi.
+- Bridge menggunakan `doGet`/`doPost` sendiri dan bersifat server-to-server. Jangan menyalin file ini ke project GAS API utama; kedua file memiliki handler global yang sama. Aplikasi GitHub Pages saat ini masih memanggil GAS API utama secara langsung, sehingga jalur bridge Vercel dan jalur API utama belum terintegrasi.
+- Pagination dilakukan setelah sheet dibaca dan pencarian diproses di memori, dengan batas 20.000 baris. Untuk skala lebih besar perlu pencarian/index/cache di server.
+
 ## Perubahan aman yang disiapkan
 
 - `previewLegacyMigration()` membuka spreadsheet sumber dan target hanya untuk membaca, lalu menghitung baris yang akan ditambahkan, sudah ada, duplikat, dan header yang tidak cocok.
@@ -64,4 +74,4 @@ Tanggal audit: 2 Desember 2026
 
 ## Batas audit
 
-Audit ini mencakup ZIP dan workbook yang diunggah serta source aplikasi yang ada di repo. Kode GAS `ERP API Bridge - Staging` pada screenshot belum diperiksa langsung karena file proyeknya tidak diunggah. Migrasi finansial/transaksi belum dijalankan; sumber spreadsheet asli tidak diubah.
+Audit ini mencakup ZIP ERP lama, workbook, backend/frontend v0.1 pada repo, dan source GAS bridge yang dikirim sebagai file teks. Source server Vercel belum disertakan, sehingga autentikasi, pembentukan HMAC, penyimpanan secret, dan alur proxy tidak dapat diverifikasi. Migrasi finansial/transaksi belum dijalankan; sumber spreadsheet asli tidak diubah.
