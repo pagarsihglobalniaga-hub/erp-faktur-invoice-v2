@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#0f172a"><title>ERP Faktur Invoice</title>
+  <link rel="preconnect" href="https://script.google.com"><link rel="preconnect" href="https://script.googleusercontent.com">
+  <link rel="stylesheet" href="css/style.css">
+  <script src="https://accounts.google.com/gsi/client" async defer></script>
+</head>
+<body>
+  <div id="login" class="login-screen"><section class="login-card"><div class="brand-mark">EF</div><h1>ERP Faktur Invoice</h1><p>Kelola pembelian, stok, HPP, penjualan, dan tagihan.</p><div id="googleButton"></div><p id="loginMessage" class="muted"></p></section></div>
+  <div id="appShell" class="app-shell hidden">
+    <aside class="sidebar"><div class="brand"><span class="brand-mark">EF</span><div><b>ERP Faktur</b><small>Invoice & Inventory</small></div></div><nav id="sideNav"></nav><div class="side-foot"><span class="online-dot"></span>Data tersinkron</div></aside>
+    <header class="topbar"><button id="menuToggle" class="icon-button" aria-label="Buka navigasi">☰</button><div><b id="pageTitle">Dashboard</b><small id="pageSubtitle">Ringkasan operasional</small></div><div class="top-actions"><span id="userName" class="user-label"></span><button id="logoutButton" class="ghost-button">Keluar</button></div></header>
+    <main id="mainContent" class="content"></main>
+    <nav id="mobileNav" class="mobile-nav"></nav>
+    <div id="toast" class="toast" role="status"></div>
+  </div>
+  <script src="js/config.js"></script><script src="js/app.js"></script>
+</body></html>
