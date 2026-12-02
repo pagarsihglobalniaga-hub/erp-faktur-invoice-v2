@@ -172,7 +172,7 @@ function legacyPrepareTable_(sourceSheet,targetSheet,plan) {
     const natural=String(row[targetIndex[plan.naturalKey]]||'').trim().toLowerCase();
     if (natural) existingNatural.set(natural,{index:i,row:row});
   }
-  const sourceSeen=new Set(),duplicateSourceKeys=[],insertRows=[];
+  const sourceSeenIds=new Set(),sourceSeenNatural=new Set(),duplicateSourceKeys=[],insertRows=[];
   let skippedMissingKey=0,sourceRows=0,alreadyExists=0;
   for (let i=1;i<sourceValues.length;i++) {
     const src=sourceValues[i];
@@ -182,8 +182,9 @@ function legacyPrepareTable_(sourceSheet,targetSheet,plan) {
     const mappedNatural=String(src[sourceIndex[plan.fields[plan.naturalKey]]]||'').trim().toLowerCase();
     if (!sourceId && !mappedNatural) {skippedMissingKey++;continue;}
     const dedupeKey=sourceId||mappedNatural;
-    if (sourceSeen.has(dedupeKey)) {duplicateSourceKeys.push(dedupeKey);continue;}
-    sourceSeen.add(dedupeKey);
+    if ((sourceId&&sourceSeenIds.has(sourceId)) || (mappedNatural&&sourceSeenNatural.has(mappedNatural))) {duplicateSourceKeys.push(dedupeKey);continue;}
+    if(sourceId)sourceSeenIds.add(sourceId);
+    if(mappedNatural)sourceSeenNatural.add(mappedNatural);
     const targetId=sourceId||legacyStableId_(plan.target, mappedNatural);
     const existing=existingIds.get(targetId)||existingNatural.get(mappedNatural);
     const values=targetHeaders.map(header=>{
@@ -197,6 +198,8 @@ function legacyPrepareTable_(sourceSheet,targetSheet,plan) {
       alreadyExists++;
     } else {
       insertRows.push(values);
+      existingIds.set(targetId,{index:-1,row:values});
+      if(mappedNatural)existingNatural.set(mappedNatural,{index:-1,row:values});
     }
   }
   return {status:'READY',sourceRows:sourceRows,insertRows:insertRows,alreadyExists:alreadyExists,duplicateSourceKeys:duplicateSourceKeys,skippedMissingKey:skippedMissingKey,targetHeaders:targetHeaders};
