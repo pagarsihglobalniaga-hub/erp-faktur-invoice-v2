@@ -108,8 +108,12 @@ function save_(body) {
   if (!lock.tryLock(8000)) throw appError_('BUSY','Aplikasi sedang memproses transaksi lain. Coba kembali.');
   let result;
   try {
-    const headers=APP.SHEETS[sheetName], idField=headers[0], id=String(record[idField] || Utilities.getUuid());
+    // Recheck after taking the lock: two identical requests can arrive at once.
+    const lockedResult = APP.CACHE.get(idemKey);
+    if (lockedResult) return JSON.parse(lockedResult);
+    const headers=APP.SHEETS[sheetName], idField=headers[0], id=String(record[idField] || requestRecordId_(sheetName,reqId));
     const clean={}; headers.forEach(h=>{ if (record[h] !== undefined) clean[h]=record[h]; });
+    validateMasterRecord_(sheetName, clean);
     clean[idField]=id;
     if (headers.includes('Updated_At')) clean.Updated_At=new Date();
     if (headers.includes('Created_At') && !clean.Created_At) clean.Created_At=new Date();
@@ -117,6 +121,7 @@ function save_(body) {
     const sh=getSheet_(sheetName), idCol=headers.indexOf(idField)+1;
     const found=sh.getRange(2,idCol,Math.max(1,sh.getLastRow()-1),1).createTextFinder(id).matchEntireCell(true).findNext();
     const rowIndex=found?found.getRow():-1;
+    ensureMasterUnique_(sh,headers,sheetName,clean,id,rowIndex);
     const previous=rowIndex>0?sh.getRange(rowIndex,1,1,headers.length).getValues()[0]:[];
     const row=headers.map((h,i)=>clean[h] !== undefined ? clean[h] : (rowIndex>0 ? previous[i] : ''));
     if(rowIndex>0) sh.getRange(rowIndex,1,1,headers.length).setValues([row]);
@@ -131,6 +136,39 @@ function save_(body) {
 
 function dashboardSummary_() {
   return {products:countRows_('MASTER_PRODUK'), customers:countRows_('MASTER_PELANGGAN'), openPurchases:countStatus_('FAKTUR_PEMBELIAN','Status','BELUM LUNAS'), openInvoices:countStatus_('INVOICE_PENJUALAN','Status_Pembayaran','BELUM LUNAS')};
+}
+function validateMasterRecord_(sheetName, record) {
+  const required = sheetName === 'MASTER_PRODUK' ? ['SKU','Nama_Produk','Satuan_Kecil'] : ['Nama_Pelanggan'];
+  required.forEach(field => {
+    if (!String(record[field] || '').trim()) throw appError_('VALIDATION_ERROR',field.replace(/_/g,' ')+' wajib diisi.');
+  });
+  ['Konversi_Sedang','Konversi_Besar','HPP_Efektif','Termin_Hari','Batas_Kredit'].forEach(field => {
+    if (record[field] === undefined || record[field] === '') return;
+    const value = Number(record[field]);
+    if (!Number.isFinite(value) || value < 0) throw appError_('VALIDATION_ERROR',field.replace(/_/g,' ')+' harus berupa angka nol atau lebih.');
+    record[field] = value;
+  });
+  if (record.SKU) record.SKU = String(record.SKU).trim();
+  if (record.Nama_Produk) record.Nama_Produk = String(record.Nama_Produk).trim();
+  if (record.Nama_Pelanggan) record.Nama_Pelanggan = String(record.Nama_Pelanggan).trim();
+}
+function ensureMasterUnique_(sheet,headers,sheetName,record,id,currentRow) {
+  const uniqueFields=sheetName==='MASTER_PRODUK'?['SKU']:['Telepon'];
+  uniqueFields.forEach(field=>{
+    const value=String(record[field]||'').trim();
+    if(!value)return;
+    const col=headers.indexOf(field)+1,last=sheet.getLastRow();
+    if(col<1||last<2)return;
+    const found=sheet.getRange(2,col,last-1,1).createTextFinder(value).matchCase(false).matchEntireCell(true).findAll();
+    const idCol=1;
+    if(found.some(cell=>cell.getRow()!==currentRow&&String(sheet.getRange(cell.getRow(),idCol).getValue())!==id)) {
+      throw appError_('DUPLICATE_KEY',field.replace(/_/g,' ')+' sudah digunakan pada data lain.');
+    }
+  });
+}
+function requestRecordId_(sheetName,reqId) {
+  const bytes=Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256,sheetName+'|'+reqId);
+  return 'REQ-'+Utilities.base64EncodeWebSafe(bytes).replace(/=+$/,'').slice(0,24);
 }
 function countRows_(name) { return Math.max(0,getSheet_(name).getLastRow()-1); }
 function countStatus_(name,field,value) { const sh=getSheet_(name),headers=APP.SHEETS[name],col=headers.indexOf(field)+1,last=sh.getLastRow();if(col<1||last<2)return 0;return sh.getRange(2,col,last-1,1).getValues().reduce((n,r)=>n+(String(r[0]).toUpperCase()===value?1:0),0); }
